@@ -38,6 +38,12 @@ ANALYSTS = {
         "icon":     "📑",
         "blurb":    "Income statement, balance sheet, cashflow, insiders.",
     },
+    "options": {
+        "display":  "Options Analyst",
+        "report":   "options_report",
+        "icon":     "🎯",
+        "blurb":    "Options chain: IV, put/call, expected move, max pain.",
+    },
 }
 
 
@@ -53,6 +59,7 @@ FIXED_TEAMS: dict[str, list[str]] = {
 # Pretty section titles for the report viewer and exports.
 SECTION_TITLES = {
     "market_report":          "Market Analysis",
+    "options_report":         "Options Analysis",
     "sentiment_report":       "Sentiment Analysis",
     "news_report":            "News Analysis",
     "fundamentals_report":    "Fundamentals Analysis",

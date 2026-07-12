@@ -36,7 +36,8 @@ from tradingagents.agents.utils.agent_utils import (
     get_income_statement,
     get_news,
     get_insider_transactions,
-    get_global_news
+    get_global_news,
+    get_options_chain,
 )
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
@@ -177,6 +178,12 @@ class TradingAgentsGraph:
                     get_news,
                     get_global_news,
                     get_insider_transactions,
+                ]
+            ),
+            "options": ToolNode(
+                [
+                    # Options chain metrics
+                    get_options_chain,
                 ]
             ),
             "fundamentals": ToolNode(

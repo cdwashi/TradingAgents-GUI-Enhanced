@@ -11,6 +11,7 @@ from .y_finance import (
     get_insider_transactions as get_yfinance_insider_transactions,
 )
 from .yfinance_news import get_news_yfinance, get_global_news_yfinance
+from .options_yfinance import get_yfinance_options_chain
 from .alpha_vantage import (
     get_stock as get_alpha_vantage_stock,
     get_indicator as get_alpha_vantage_indicator,
@@ -56,6 +57,12 @@ TOOLS_CATEGORIES = {
             "get_news",
             "get_global_news",
             "get_insider_transactions",
+        ]
+    },
+    "options_data": {
+        "description": "Options chain metrics (IV, put/call, expected move)",
+        "tools": [
+            "get_options_chain",
         ]
     }
 }
@@ -106,6 +113,11 @@ VENDOR_METHODS = {
     "get_insider_transactions": {
         "alpha_vantage": get_alpha_vantage_insider_transactions,
         "yfinance": get_yfinance_insider_transactions,
+    },
+    # options_data — yfinance only today; add Tradier/Polygon here when a
+    # paid vendor lands (same signature: symbol, expiration -> markdown str).
+    "get_options_chain": {
+        "yfinance": get_yfinance_options_chain,
     },
 }
 

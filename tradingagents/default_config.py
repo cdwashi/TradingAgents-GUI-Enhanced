@@ -103,6 +103,7 @@ DEFAULT_CONFIG = _apply_env_overrides({
         "technical_indicators": "yfinance",  # Options: alpha_vantage, yfinance
         "fundamental_data": "yfinance",      # Options: alpha_vantage, yfinance
         "news_data": "yfinance",             # Options: alpha_vantage, yfinance
+        "options_data": "yfinance",          # Options: yfinance (live chain only)
     },
     # Tool-level configuration (takes precedence over category-level)
     "tool_vendors": {
