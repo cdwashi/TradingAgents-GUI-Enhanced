@@ -10,10 +10,14 @@ def create_neutral_debator(llm):
         current_aggressive_response = risk_debate_state.get("current_aggressive_response", "")
         current_conservative_response = risk_debate_state.get("current_conservative_response", "")
 
-        market_research_report = state["market_report"]
-        sentiment_report = state["sentiment_report"]
-        news_report = state["news_report"]
-        fundamentals_report = state["fundamentals_report"]
+        # .get(): analyst subsets are legal — a missing report reads as
+        # "(not produced this run)" instead of crashing the risk debate.
+        _missing = "(not produced this run)"
+        market_research_report = state.get("market_report") or _missing
+        sentiment_report = state.get("sentiment_report") or _missing
+        news_report = state.get("news_report") or _missing
+        fundamentals_report = state.get("fundamentals_report") or _missing
+        options_report = state.get("options_report") or _missing
 
         trader_decision = state["trader_investment_plan"]
 
@@ -27,6 +31,7 @@ Market Research Report: {market_research_report}
 Social Media Sentiment Report: {sentiment_report}
 Latest World Affairs Report: {news_report}
 Company Fundamentals Report: {fundamentals_report}
+Options Market Positioning Report: {options_report}
 Here is the current conversation history: {history} Here is the last response from the aggressive analyst: {current_aggressive_response} Here is the last response from the conservative analyst: {current_conservative_response}. If there are no responses from the other viewpoints yet, present your own argument based on the available data.
 
 Engage actively by analyzing both sides critically, addressing weaknesses in the aggressive and conservative arguments to advocate for a more balanced approach. Challenge each of their points to illustrate why a moderate risk strategy might offer the best of both worlds, providing growth potential while safeguarding against extreme volatility. Focus on debating rather than simply presenting data, aiming to show that a balanced view can lead to the most reliable outcomes. Output conversationally as if you are speaking without any special formatting.""" + get_language_instruction() + get_brevity_instruction()
