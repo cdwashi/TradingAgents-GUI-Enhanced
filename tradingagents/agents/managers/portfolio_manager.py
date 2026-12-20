@@ -22,6 +22,9 @@ from tradingagents.agents.utils.structured import (
 )
 
 
+from tradingagents.agents.utils.swing_context import pm_options_section
+
+
 def create_portfolio_manager(llm):
     structured_llm = bind_structured(llm, PortfolioDecision, "Portfolio Manager")
 
@@ -56,7 +59,7 @@ def create_portfolio_manager(llm):
 **Context:**
 - Research Manager's investment plan: **{research_plan}**
 - Trader's transaction proposal: **{trader_plan}**
-{lessons_line}
+{lessons_line}{pm_options_section(state)}
 **Risk Analysts Debate History:**
 {history}
 

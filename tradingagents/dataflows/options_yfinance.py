@@ -13,8 +13,18 @@ from typing import Annotated
 
 import yfinance as yf
 
+import csv
+import logging
+import os
+
+from .config import get_config
 from .options_metrics import compute_chain_metrics, format_metrics_markdown
+from .options_strategy import (build_trade_plan, format_trade_plan_markdown,
+                               pick_plan_expiration)
 from .stockstats_utils import yf_retry
+from .utils import safe_ticker_component
+
+logger = logging.getLogger(__name__)
 
 # Near-dated expiration targets (days out). One near/medium/quarterly view
 # gives the debate term-structure without dumping every listed expiry.
@@ -83,13 +93,21 @@ def get_yfinance_options_chain(
         chosen = _pick_expirations(expirations, now)
 
     blocks = []
+    chains, metrics_by_exp = {}, {}
     for exp, dte in chosen:
         chain = yf_retry(lambda e=exp: ticker.option_chain(e))
         if chain is None or chain.calls.empty and chain.puts.empty:
             blocks.append(f"### {symbol} {exp}: empty chain returned")
             continue
+        chains[exp] = chain
         metrics = compute_chain_metrics(chain.calls, chain.puts, spot, exp, dte)
+        metrics_by_exp[exp] = metrics
         blocks.append(format_metrics_markdown(metrics, symbol))
+
+    _append_iv_history(symbol, now, spot, metrics_by_exp.values())
+    if not expiration:
+        blocks.append(_trade_plan_block(ticker, symbol, expirations, spot, now,
+                                        chains, metrics_by_exp))
 
     header = (
         f"## Options market snapshot: {symbol}\n"
@@ -98,3 +116,74 @@ def get_yfinance_options_chain(
         f"analysis trade date differs). Spot: {spot:,.2f}.\n"
     )
     return header + "\n".join(blocks)
+
+
+def _event_dates(ticker) -> tuple:
+    """(earnings, ex_dividend) dates from yfinance's calendar; None when unknown."""
+    try:
+        cal = ticker.calendar or {}
+    except Exception:  # noqa: BLE001
+        return None, None
+    earn = cal.get("Earnings Date")
+    if isinstance(earn, (list, tuple)):
+        earn = earn[0] if earn else None
+    return earn, cal.get("Ex-Dividend Date")
+
+
+def _trade_plan_block(ticker, symbol, expirations, spot, now, chains, metrics_by_exp) -> str:
+    """Swing trade plan for the expiry nearest 45 DTE. Never raises."""
+    try:
+        picked = pick_plan_expiration(expirations, now.date())
+        if not picked:
+            return ""
+        exp, dte = picked
+        chain = chains.get(exp) or yf_retry(lambda: ticker.option_chain(exp))
+        metrics = metrics_by_exp.get(exp) or compute_chain_metrics(
+            chain.calls, chain.puts, spot, exp, dte)
+        earn, exdiv = _event_dates(ticker)
+        dte = metrics.days_to_exp  # same DTE convention as the metrics tables
+        plan = build_trade_plan(chain.calls, chain.puts, spot, exp, dte,
+                                metrics.exp_move.get("expected_move_abs"),
+                                now.date(), earn, exdiv)
+        return format_trade_plan_markdown(plan, symbol)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("trade plan failed for %s: %s", symbol, e)
+        return f"_Swing trade plan unavailable ({type(e).__name__})._"
+
+
+_IV_FIELDS = ["date", "expiration", "dte", "spot", "atm_iv", "expected_move", "expected_move_pct"]
+
+
+def _append_iv_history(symbol, now, spot, metrics_list) -> None:
+    """Append today's ATM IV / expected move per expiry to iv_history/<SYM>.csv.
+
+    Builds the IV history that IV rank/percentile and expected-move accuracy
+    checks need later. One row per (date, expiration); reruns on the same day
+    replace the earlier row. Never raises.
+    """
+    try:
+        base = os.path.dirname(get_config()["data_cache_dir"].rstrip("/"))
+        path = os.path.join(base, "iv_history", f"{safe_ticker_component(symbol)}.csv")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        today = now.strftime("%Y-%m-%d")
+        rows = []
+        if os.path.exists(path):
+            with open(path, newline="", encoding="utf-8") as f:
+                rows = list(csv.DictReader(f))
+        new = []
+        for m in metrics_list:
+            iv = (m.atm or {}).get("mean_iv")
+            em = m.exp_move or {}
+            new.append({"date": today, "expiration": m.expiration, "dte": m.days_to_exp,
+                        "spot": round(spot, 4),
+                        "atm_iv": "" if iv is None else round(iv, 6),
+                        "expected_move": "" if em.get("expected_move_abs") is None else round(em["expected_move_abs"], 4),
+                        "expected_move_pct": "" if em.get("expected_move_pct") is None else round(em["expected_move_pct"], 6)})
+        keys = {(r["date"], r["expiration"]) for r in new}
+        rows = [r for r in rows if (r.get("date"), r.get("expiration")) not in keys] + new
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=_IV_FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("IV history append failed for %s: %s", symbol, e)

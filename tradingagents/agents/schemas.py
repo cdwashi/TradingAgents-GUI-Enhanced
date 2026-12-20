@@ -204,6 +204,15 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+    options_trade_idea: Optional[str] = Field(
+        default=None,
+        description=(
+            "Only when an options trade plan table is in the context: ONE candidate "
+            "from that table (strategy, exact strikes and expiry, key risk) that fits "
+            "the rating, or a sentence saying none fits. Never invent strikes. Leave "
+            "empty when there is no options trade plan."
+        ),
+    )
 
 
 def render_pm_decision(decision: PortfolioDecision) -> str:
@@ -225,4 +234,6 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])
     if decision.time_horizon:
         parts.extend(["", f"**Time Horizon**: {decision.time_horizon}"])
+    if decision.options_trade_idea:
+        parts.extend(["", f"**Options Trade Idea**: {decision.options_trade_idea}"])
     return "\n".join(parts)

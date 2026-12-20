@@ -5,6 +5,7 @@ from tradingagents.agents.utils.agent_utils import (
     get_language_instruction,
 )
 from tradingagents.agents.utils.options_tools import get_options_chain
+from tradingagents.agents.utils.swing_context import OPTIONS_PLAN_PROMPT, with_plan_table
 
 
 def create_options_analyst(llm):
@@ -28,6 +29,7 @@ Write a detailed report covering:
 - **What would change the picture**: which strikes/levels, if crossed, invalidate the current positioning read.
 
 Note honestly that the chain is a live snapshot (options data cannot be backdated), so if the analysis trade date is in the past, frame the reading as current market positioning. Provide specific, actionable insights — avoid simply restating the table."""
+            + OPTIONS_PLAN_PROMPT
             + """ Make sure to append a Markdown table at the end of the report to organize key points in the report, organized and easy to read."""
             + get_language_instruction() + get_brevity_instruction()
         )
@@ -61,7 +63,7 @@ Note honestly that the chain is a live snapshot (options data cannot be backdate
         report = ""
 
         if len(result.tool_calls) == 0:
-            report = result.content
+            report = with_plan_table(result.content, state["messages"])
 
         return {
             "messages": [result],
