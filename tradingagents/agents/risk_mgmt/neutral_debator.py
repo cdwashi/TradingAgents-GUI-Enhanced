@@ -12,6 +12,7 @@ def create_neutral_debator(llm):
 
         # .get(): analyst subsets are legal — a missing report reads as
         # "(not produced this run)" instead of crashing the risk debate.
+        # "(not produced this run)" instead of crashing the debate.
         _missing = "(not produced this run)"
         market_research_report = state.get("market_report") or _missing
         sentiment_report = state.get("sentiment_report") or _missing

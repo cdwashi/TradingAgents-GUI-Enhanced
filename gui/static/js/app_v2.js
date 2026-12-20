@@ -80,12 +80,31 @@
     portfolio: ["Portfolio Manager"],
   };
 
+  // The 5-tier rating scale plus the REVIEW sentinel (no readable rating).
+  // Order matters: UNDERWEIGHT/OVERWEIGHT are checked before the plain words.
+  const RATING_TIERS = [
+    { word: "UNDERWEIGHT", cls: "sell",   color: "err",    icon: "▼" },
+    { word: "OVERWEIGHT",  cls: "buy",    color: "ok",     icon: "▲" },
+    { word: "BUY",         cls: "buy",    color: "ok",     icon: "▲" },
+    { word: "SELL",        cls: "sell",   color: "err",    icon: "▼" },
+    { word: "HOLD",        cls: "hold",   color: "warn",   icon: "▶" },
+    { word: "REVIEW",      cls: "review", color: "warn",   icon: "?" },
+  ];
+
+  /** Resolve free text (a bare rating or a whole decision write-up) to a tier.
+   *  Prefers an explicit "Rating: X" label so prose like "the buy case is
+   *  weak" can't override the call; falls back to the first tier word. */
+  function ratingTier(text) {
+    const t = (text || "").toUpperCase();
+    const m = t.match(/RATING\W{0,6}(UNDERWEIGHT|OVERWEIGHT|BUY|SELL|HOLD|REVIEW)\b/);
+    if (m) return RATING_TIERS.find(x => x.word === m[1]) || null;
+    return RATING_TIERS.find(x => t.includes(x.word)) || null;
+  }
+
   // Final-decision text → mood (drives the decision card color & icon).
   function decisionMood(text) {
-    const t = (text || "").toUpperCase();
-    if (t.includes("BUY"))  return { color: "ok",   icon: "▲", label: "BUY" };
-    if (t.includes("SELL")) return { color: "err",  icon: "▼", label: "SELL" };
-    if (t.includes("HOLD")) return { color: "warn", icon: "▶", label: "HOLD" };
+    const tier = ratingTier(text);
+    if (tier) return { color: tier.color, icon: tier.icon, label: tier.word };
     return { color: "accent", icon: "★", label: "" };
   }
 
@@ -712,12 +731,17 @@
   window._currentReport = null;        // { ticker, date, path, decision, markdown }
   let _allReports = [];                 // cached list from /api/reports
 
+  /** Colour class for a rating: buy / sell / hold / review / other.
+   *  Overweight reads as bullish and Underweight as bearish. */
   function decisionClass(text) {
-    const t = (text || "").toUpperCase();
-    if (t.includes("BUY"))  return "buy";
-    if (t.includes("SELL")) return "sell";
-    if (t.includes("HOLD")) return "hold";
-    return "other";
+    const tier = ratingTier(text);
+    return tier ? tier.cls : "other";
+  }
+
+  /** Pill/label text: the exact tier ("OVERWEIGHT"), or an em dash if none. */
+  function decisionLabel(text) {
+    const tier = ratingTier(text);
+    return tier ? tier.word : "—";
   }
 
   /** Replace the legacy reports-list renderer with a v2 one. */
@@ -752,8 +776,7 @@
       const prev = select.value;
       select.innerHTML = `<option value="">— ${list.length ? "Pick a report" : "No reports yet"} —</option>`;
       list.forEach((r, idx) => {
-        const cls = decisionClass(r.decision);
-        const tag = cls === "other" ? "—" : cls.toUpperCase();
+        const tag = decisionLabel(r.decision);
         const opt = document.createElement("option");
         opt.value = String(idx);
         opt.textContent = `${r.ticker}  •  ${r.date}  •  ${tag}`;
@@ -1079,10 +1102,69 @@
   let _wizardStep = 1;
   let _wizardProvider = null;
 
-  function openWizard() {
+  async function openWizard() {
     document.getElementById("wizard-overlay").style.display = "flex";
-    _wizardStep = 1; updateWizardSteps();
     populateWizardProviders();
+    // Check whether ~/.tradingagents/ already has data and gate on step 0 if so.
+    let startStep = 1;
+    try {
+      const res = await fetch("/api/local_data/summary");
+      const data = await res.json();
+      if (data && data.any) {
+        _wizardSummary = data;
+        _renderWizardExisting(data);
+        startStep = 0;
+      }
+    } catch { /* fall through to step 1 */ }
+    _wizardStep = startStep;
+    updateWizardSteps();
+  }
+  let _wizardSummary = null;
+  function _renderWizardExisting(data) {
+    const rootEl = document.getElementById("wizard-existing-root");
+    const list   = document.getElementById("wizard-existing-list");
+    if (rootEl) rootEl.textContent = data.root || "~/.tradingagents/";
+    if (!list) return;
+    const labels = {
+      runs: "run history", chats: "chat sessions", presets: "presets",
+      ui_state: "UI preferences", memory: "agent memory", logs: "logs",
+    };
+    list.innerHTML = "";
+    for (const key of Object.keys(labels)) {
+      const meta = data.categories?.[key];
+      if (!meta || !meta.count) continue;
+      const li = document.createElement("li");
+      li.textContent = `${meta.count} ${labels[key]}`;
+      list.appendChild(li);
+    }
+  }
+  async function _wizardMaybeWipe() {
+    const choice = document.querySelector('input[name="wizard-fresh"]:checked');
+    if (!choice || choice.value !== "wipe") return true;
+    // Confirm before wiping — reuse the wipe modal pattern with a quick prompt.
+    if (!confirm("Permanently delete ALL data in ~/.tradingagents/?\n\nThis affects every install on this device and cannot be undone.")) {
+      return false;
+    }
+    try {
+      const res = await fetch("/api/local_data/wipe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: "WIPE", all: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        window.showToast?.(data.error || "Wipe failed", "error");
+        return false;
+      }
+      window.showToast?.("Local data wiped. Starting fresh.", "success");
+      try { window.loadRuns?.(); } catch {}
+      try { window.chatLoadSessions?.(); } catch {}
+      try { window.loadPresets?.(); } catch {}
+      return true;
+    } catch (e) {
+      window.showToast?.("Wipe failed: " + e.message, "error");
+      return false;
+    }
   }
   window.closeWizard = function (skipping = false) {
     document.getElementById("wizard-overlay").style.display = "none";
@@ -1093,11 +1175,17 @@
     document.querySelectorAll(".wizard-step").forEach(s => {
       s.classList.toggle("active", parseInt(s.dataset.step) === _wizardStep);
     });
+    // Dots only represent the main 3-step flow (steps 1..3). Step 0 has no dot.
     document.querySelectorAll(".wizard-dot").forEach((d, i) => {
-      d.classList.toggle("active", i < _wizardStep);
+      d.classList.toggle("active", _wizardStep >= 1 && i < _wizardStep);
     });
     document.getElementById("wizard-back-btn").style.display = _wizardStep > 1 ? "" : "none";
-    document.getElementById("wizard-next-btn").textContent = _wizardStep === 3 ? "Get started" : "Next →";
+    const nextBtn = document.getElementById("wizard-next-btn");
+    if (_wizardStep === 0) {
+      nextBtn.textContent = "Continue →";
+    } else {
+      nextBtn.textContent = _wizardStep === 3 ? "Get started" : "Next →";
+    }
   }
   async function populateWizardProviders() {
     const container = document.getElementById("wizard-providers");
@@ -1130,6 +1218,11 @@
     }
   }
   window.wizardNext = async function () {
+    if (_wizardStep === 0) {
+      const ok = await _wizardMaybeWipe();
+      if (!ok) return;
+      _wizardStep = 1; updateWizardSteps(); return;
+    }
     if (_wizardStep === 1) {
       if (!_wizardProvider) {
         window.showToast?.("Pick a provider first.", "error"); return;
@@ -1199,7 +1292,142 @@
     document.querySelectorAll('.nav-btn[data-tab="setup"]').forEach(b => {
       b.addEventListener("click", () => loadHealth());
     });
+    // Auto-load Danger Zone summary when the API Keys tab opens.
+    document.querySelectorAll('.nav-btn[data-tab="apikeys"]').forEach(b => {
+      b.addEventListener("click", () => refreshDangerZone());
+    });
   }
+
+  // ====================================================================
+  // Danger Zone — wipe ~/.tradingagents data
+  // ====================================================================
+
+  const _DZ_LABELS = {
+    runs:     { label: "Run history",  unit: "runs"     },
+    chats:    { label: "Chat sessions", unit: "files"   },
+    presets:  { label: "Presets",       unit: "files"   },
+    ui_state: { label: "UI preferences", unit: "file"   },
+    memory:   { label: "Agent memory",   unit: "files"  },
+    logs:     { label: "Logs",           unit: "files"  },
+  };
+
+  function _fmtBytes(n) {
+    if (!n || n < 1024) return (n || 0) + " B";
+    const units = ["KB","MB","GB"]; let v = n / 1024, i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return v.toFixed(1) + " " + units[i];
+  }
+
+  window._dzSummary = null;
+
+  window.refreshDangerZone = async function () {
+    const list = document.getElementById("danger-zone-list");
+    const rootEl = document.getElementById("danger-zone-root");
+    const btn = document.getElementById("danger-wipe-btn");
+    if (!list) return;
+    list.innerHTML = `<p class="form-hint">Loading…</p>`;
+    try {
+      const res = await fetch("/api/local_data/summary");
+      const data = await res.json();
+      window._dzSummary = data;
+      if (rootEl) rootEl.textContent = data.root || "~/.tradingagents/";
+      list.innerHTML = "";
+      for (const key of Object.keys(_DZ_LABELS)) {
+        const meta = data.categories?.[key] || { exists: false, count: 0, bytes: 0, path: "" };
+        const row = document.createElement("label");
+        row.className = "danger-zone-row" + (meta.count > 0 ? "" : " empty");
+        const info = _DZ_LABELS[key];
+        row.innerHTML = `
+          <input type="checkbox" data-dz="${key}" ${meta.count > 0 ? "" : "disabled"}>
+          <span class="dz-label">${info.label}</span>
+          <span class="dz-meta">${meta.count} ${info.unit} · ${_fmtBytes(meta.bytes)}</span>
+          <span class="dz-path">${meta.path || ""}</span>
+        `;
+        list.appendChild(row);
+      }
+      list.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.addEventListener("change", _updateWipeBtnState);
+      });
+      _updateWipeBtnState();
+    } catch (e) {
+      list.innerHTML = `<p class="form-hint">Could not load summary: ${e.message}</p>`;
+      if (btn) btn.disabled = true;
+    }
+  };
+
+  function _selectedCategories() {
+    return Array.from(document.querySelectorAll('#danger-zone-list input[type="checkbox"]:checked'))
+      .map(cb => cb.dataset.dz);
+  }
+
+  function _updateWipeBtnState() {
+    const btn = document.getElementById("danger-wipe-btn");
+    if (!btn) return;
+    btn.disabled = _selectedCategories().length === 0;
+  }
+
+  window.openWipeModal = function () {
+    const cats = _selectedCategories();
+    if (cats.length === 0) return;
+    const overlay = document.getElementById("wipe-overlay");
+    const list = document.getElementById("wipe-modal-list");
+    const rootEl = document.getElementById("wipe-modal-root");
+    const sum = window._dzSummary || { categories: {}, root: "~/.tradingagents/" };
+    if (rootEl) rootEl.textContent = sum.root || "~/.tradingagents/";
+    list.innerHTML = "";
+    for (const key of cats) {
+      const meta = sum.categories?.[key] || {};
+      const info = _DZ_LABELS[key] || { label: key, unit: "" };
+      const li = document.createElement("li");
+      li.textContent = `${info.label} — ${meta.count || 0} ${info.unit} (${_fmtBytes(meta.bytes || 0)})`;
+      list.appendChild(li);
+    }
+    document.getElementById("wipe-confirm-input").value = "";
+    document.getElementById("wipe-confirm-btn").disabled = true;
+    overlay.style.display = "flex";
+    setTimeout(() => document.getElementById("wipe-confirm-input").focus(), 30);
+  };
+
+  window.closeWipeModal = function (ev) {
+    if (ev && ev.target && ev.target.id !== "wipe-overlay") return;
+    document.getElementById("wipe-overlay").style.display = "none";
+  };
+
+  window.onWipeConfirmInput = function () {
+    const v = (document.getElementById("wipe-confirm-input").value || "").trim();
+    document.getElementById("wipe-confirm-btn").disabled = (v !== "WIPE");
+  };
+
+  window.performWipe = async function () {
+    const cats = _selectedCategories();
+    const btn = document.getElementById("wipe-confirm-btn");
+    if (cats.length === 0) return;
+    btn.disabled = true; btn.textContent = "Deleting…";
+    try {
+      const res = await fetch("/api/local_data/wipe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: "WIPE", categories: cats }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        window.showToast?.(data.error || "Wipe failed", "error");
+        btn.disabled = false; btn.textContent = "Delete forever";
+        return;
+      }
+      window.showToast?.(`Wiped: ${(data.wiped || []).join(", ")}`, "success");
+      document.getElementById("wipe-overlay").style.display = "none";
+      // Re-sync everything that may have changed.
+      refreshDangerZone();
+      try { window.loadRuns?.(); } catch {}
+      try { window.chatLoadSessions?.(); } catch {}
+      try { window.loadPresets?.(); } catch {}
+      try { window.loadUsageStats?.(); } catch {}
+    } catch (e) {
+      window.showToast?.("Wipe failed: " + e.message, "error");
+      btn.disabled = false; btn.textContent = "Delete forever";
+    }
+  };
 
   // ====================================================================
   // PHASE 8 — Chat tab
@@ -1690,7 +1918,7 @@
             <span class="report-entry-date">${escapeHtml(r.date)}</span>
           </div>
           <div class="report-entry-decision">
-            <span class="decision-pill ${decisionClass(r.decision)}">${(decisionClass(r.decision) === "other" ? "—" : decisionClass(r.decision).toUpperCase())}</span>
+            <span class="decision-pill ${decisionClass(r.decision)}">${decisionLabel(r.decision)}</span>
             ${isPinned ? "Pinned" : "Click to pin"}
           </div>`;
         e.addEventListener("click", async () => {
@@ -1995,12 +2223,17 @@
 
     // Decision split as a small inline breakdown.
     const dec = d.decisions || {};
-    const total = (dec.BUY||0) + (dec.SELL||0) + (dec.HOLD||0) + (dec.other||0);
-    const decRows = [["BUY","ok"], ["HOLD","warn"], ["SELL","err"], ["other","mute"]].map(([k, tone]) => {
-      const n = dec[k] || 0;
-      const pct = total ? Math.round(100 * n / total) : 0;
-      return `<li><span class="bd-key bd-tone-${tone}">${k}</span><span class="bd-val">${n} · ${pct}%</span></li>`;
-    }).join("");
+    const total = Object.values(dec).reduce((a, n) => a + (n || 0), 0);
+    // BUY / HOLD / SELL always show; the finer tiers and REVIEW only when seen.
+    const decRows = [["BUY","ok",true], ["OVERWEIGHT","ok",false], ["HOLD","warn",true],
+                     ["UNDERWEIGHT","err",false], ["SELL","err",true],
+                     ["REVIEW","warn",false], ["other","mute",true]]
+      .filter(([k, , always]) => always || (dec[k] || 0) > 0)
+      .map(([k, tone]) => {
+        const n = dec[k] || 0;
+        const pct = total ? Math.round(100 * n / total) : 0;
+        return `<li><span class="bd-key bd-tone-${tone}">${k}</span><span class="bd-val">${n} · ${pct}%</span></li>`;
+      }).join("");
     const decEl = document.getElementById("usage-decisions");
     if (decEl) decEl.innerHTML = decRows || `<li class="muted">No completed runs yet.</li>`;
   }
