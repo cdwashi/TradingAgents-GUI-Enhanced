@@ -32,6 +32,10 @@ if [[ -z "${GH_TOKEN:-}" ]]; then DRY_RUN=1; fi
 FORK_FILES_RE='options|swing|olares|upstream_sync|tradingagents/graph/setup.py|market_analyst.py|portfolio_manager.py|schemas.py|gui/app.py|gui/templates/index.html'
 
 log() { printf '\n== %s\n' "$*"; }
+# Issues are optional (GitHub disables them on forks by default): never let a
+# failed issue post stop the sync.
+open_issue() { api "repos/$REPO/issues" -f title="$1" -f body="$2" >/dev/null 2>&1 \
+  && echo "opened issue: $1" || echo "could not open issue (Issues disabled?): $1"; }
 api() { gh api -H "Accept: application/vnd.github+json" "$@"; }
 
 log "Fetching TheLocalLab (read-only)"
@@ -54,10 +58,9 @@ if [[ "$DRY_RUN" == 0 && -n "$LATEST_TAURIC" ]]; then
   title="Tauric released $LATEST_TAURIC (watch only)"
   seen=$(api "search/issues?q=repo:$REPO+in:title+%22$LATEST_TAURIC%22+type:issue" --jq '.total_count' || echo 1)
   if [[ "$seen" == "0" ]]; then
-    api "repos/$REPO/issues" -f title="$title" -f body="TauricResearch published \`$LATEST_TAURIC\`.
+    open_issue "$title" "TauricResearch published \`$LATEST_TAURIC\`.
 
-Their 1.x line is a TypeScript rewrite that can't be merged into this fork, so this is just a heads-up. Ask Claude to look at the release notes for ideas worth porting by hand." >/dev/null
-    echo "opened Tauric heads-up issue"
+Their 1.x line is a TypeScript rewrite that can't be merged into this fork, so this is just a heads-up. Ask Claude to look at the release notes for ideas worth porting by hand."
   fi
 fi
 
@@ -80,9 +83,9 @@ if ! git merge --no-ff --no-edit -m "Mirror TheLocalLab main ($UP_SHA)" "$UP" >/
   echo "Merge conflict in:"; echo "$CONFLICTS"
   if [[ "$DRY_RUN" == 0 ]]; then
     title="Upstream sync needs a hand: conflict with TheLocalLab $UP_SHA"
-    open=$(api "repos/$REPO/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$title\")] | length")
+    open=$(api "repos/$REPO/issues?state=open&per_page=100" --jq "[.[] | select(.title == \"$title\")] | length" 2>/dev/null || echo 0)
     if [[ "$open" == "0" ]]; then
-      api "repos/$REPO/issues" -f title="$title" -f body="The weekly sync could not merge TheLocalLab's latest main automatically. Nothing was changed in this repo.
+      open_issue "$title" "The weekly sync could not merge TheLocalLab's latest main automatically. Nothing was changed in this repo.
 
 Conflicting files:
 \`\`\`
@@ -94,9 +97,11 @@ New upstream commits:
 $COMMITS
 \`\`\`
 
-Ask Claude to resolve it (\"resolve the upstream sync conflict\")." >/dev/null
+Ask Claude to resolve it (\"resolve the upstream sync conflict\")."
     fi
   fi
+  # Fail the run on purpose: GitHub emails the repo owner about failed runs.
+  [[ "$DRY_RUN" == 0 ]] && exit 1
   exit 0
 fi
 
