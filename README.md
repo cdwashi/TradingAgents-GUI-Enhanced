@@ -336,3 +336,4 @@ Maintained by **The Local Lab**. Tune in for the best available AI tools, made e
 - 🎥 **YouTube** — [youtube.com/@TheLocalLab](https://www.youtube.com/@TheLocalLab)
 - 💖 **Patreon** — [patreon.com/cw/TheLocalLab](https://www.patreon.com/cw/TheLocalLab) — exclusive one-click Windows installers, ComfyUI workflows, and AI resources. Skip the manual node + model setup and get straight to creating.
 - 🐦 **X** — [@TheLocalLab_](https://x.com/TheLocalLab_)
+
