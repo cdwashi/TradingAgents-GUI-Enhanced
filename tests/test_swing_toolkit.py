@@ -208,11 +208,11 @@ def test_plan_block_flows_to_pm():
 def test_swing_table_prepended_and_failure_safe(monkeypatch):
     sc.swing_toolkit_block.cache_clear()
     monkeypatch.setattr("tradingagents.dataflows.swing_yfinance.get_swing_toolkit_markdown",
-                        lambda t, d: "### Swing toolkit: T")
+                        lambda t, d, *a: "### Swing toolkit: T")
     assert sc.with_swing_table("report", "T", "2026-12-18").startswith("### Swing toolkit: T")
     sc.swing_toolkit_block.cache_clear()
 
-    def boom(t, d):
+    def boom(t, d, *a):
         raise RuntimeError("network")
     monkeypatch.setattr("tradingagents.dataflows.swing_yfinance.get_swing_toolkit_markdown", boom)
     assert sc.with_swing_table("report", "T", "2026-12-18") == "report"

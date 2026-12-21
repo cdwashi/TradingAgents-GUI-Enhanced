@@ -46,10 +46,11 @@ def load_split_adjusted(symbol: str, curr_date: str) -> pd.DataFrame:
     return data[data["Date"] <= pd.to_datetime(curr_date)]
 
 
-def get_swing_toolkit_markdown(symbol: str, curr_date: str) -> str:
-    """Finished markdown block, or a one-line explanation if it can't be built."""
+def get_swing_toolkit_markdown(symbol: str, curr_date: str, settings=None) -> str:
+    """Finished markdown block, or a one-line explanation if it can't be built.
+    ``settings`` (SwingSettings) defaults to the user's thinkorswim settings."""
     symbol = str(symbol).strip().upper()
     df = load_split_adjusted(symbol, curr_date)
     if df.empty:
         return f"_Swing toolkit: no daily bars for {symbol} up to {curr_date}._"
-    return format_swing_markdown(compute_swing_snapshot(df, symbol))
+    return format_swing_markdown(compute_swing_snapshot(df, symbol, settings))

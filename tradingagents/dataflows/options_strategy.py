@@ -12,6 +12,9 @@ Strike placement is anchored on the expected move (ATM straddle mid):
 * covered call: first strike at or beyond the upper expected-move bound
 * debit spreads: long at the money, short near the expected-move target
 * credit spreads: short strike beyond the expected move, ~2%-of-spot width
+
+Thresholds (expiry window, open interest, spread width...) come from
+``SwingSettings``; the defaults are listed below.
 """
 
 from __future__ import annotations
@@ -22,16 +25,19 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from .options_metrics import _clean, atm_strike, bs_greeks
+from .swing_settings import DEFAULTS as _D, SwingSettings
 
-PLAN_DTE_RANGE = (21, 60)   # holding period of weeks -> 3-8 week expiries
-PLAN_DTE_TARGET = 45
-MIN_OI = 10
-WIDE_SPREAD = 0.20          # bid/ask spread above 20% of mid = thin market
-CREDIT_WIDTH_PCT = 0.02     # target credit-spread width as a share of spot
+PLAN_DTE_RANGE = (_D.plan_dte_min, _D.plan_dte_max)  # holding period of weeks
+PLAN_DTE_TARGET = _D.plan_dte_target
+MIN_OI = _D.min_open_interest
+WIDE_SPREAD = _D.wide_spread_pct / 100.0             # bid/ask above this share of mid = thin
+CREDIT_WIDTH_PCT = _D.credit_width_pct / 100.0       # credit-spread width as a share of spot
 
 
-def pick_plan_expiration(expirations: list[str], today: dt.date) -> tuple[str, int] | None:
-    """Listed expiry closest to 45 DTE inside 21-60 DTE; else closest to 45."""
+def pick_plan_expiration(expirations: list[str], today: dt.date,
+                         st: SwingSettings = _D) -> tuple[str, int] | None:
+    """Listed expiry closest to the target DTE inside the window (default 45
+    inside 21-60); else the one closest to the target."""
     dated = []
     for e in expirations:
         try:
@@ -42,9 +48,9 @@ def pick_plan_expiration(expirations: list[str], today: dt.date) -> tuple[str, i
             dated.append((e, (d - today).days))
     if not dated:
         return None
-    lo, hi = PLAN_DTE_RANGE
+    lo, hi = st.plan_dte_min, st.plan_dte_max
     inside = [x for x in dated if lo <= x[1] <= hi]
-    return min(inside or dated, key=lambda x: abs(x[1] - PLAN_DTE_TARGET))
+    return min(inside or dated, key=lambda x: abs(x[1] - st.plan_dte_target))
 
 
 @dataclass
@@ -58,7 +64,7 @@ class Leg:
     thin: bool
 
 
-def _leg(df: pd.DataFrame, strike: float) -> Leg | None:
+def _leg(df: pd.DataFrame, strike: float, st: SwingSettings = _D) -> Leg | None:
     rows = df[df["strike"] == strike]
     if rows.empty:
         return None
@@ -67,7 +73,8 @@ def _leg(df: pd.DataFrame, strike: float) -> Leg | None:
     mid = (bid + ask) / 2 if bid > 0 and ask > 0 and ask >= bid else None
     iv = r.get("impliedVolatility")
     iv = float(iv) if iv is not None and pd.notna(iv) and iv > 0 else None
-    thin = mid is None or (ask - bid) > WIDE_SPREAD * mid or float(r.get("openInterest") or 0) < MIN_OI
+    thin = (mid is None or (ask - bid) > st.wide_spread_pct / 100.0 * mid
+            or float(r.get("openInterest") or 0) < st.min_open_interest)
     return Leg(strike, bid, ask, mid, iv, float(r.get("openInterest") or 0), thin)
 
 
@@ -110,9 +117,9 @@ def _greeks(leg: Leg, spot: float, dte: int, is_call: bool) -> dict:
 
 
 def _long_option(chain: pd.DataFrame, k: float, spot: float, dte: int, em: float,
-                 is_call: bool) -> Candidate:
+                 is_call: bool, st: SwingSettings = _D) -> Candidate:
     name = "Long call" if is_call else "Long put"
-    leg = _leg(chain, k)
+    leg = _leg(chain, k, st)
     label = f"Buy {k:g} {'call' if is_call else 'put'}"
     if leg is None or leg.mid is None or leg.mid <= 0:
         return Candidate(name, label, False, note="no two-sided quote")
@@ -131,11 +138,11 @@ def _long_option(chain: pd.DataFrame, k: float, spot: float, dte: int, em: float
 
 
 def _covered_call(calls: pd.DataFrame, strikes: list[float], spot: float, dte: int,
-                  em: float) -> Candidate:
+                  em: float, st: SwingSettings = _D) -> Candidate:
     k = _strike_at_or_above(strikes, spot + em)
     if k is None:
         return Candidate("Covered call", "-", False, note="no strike beyond the expected move")
-    leg = _leg(calls, k)
+    leg = _leg(calls, k, st)
     label = f"Own 100 shares, sell {k:g} call"
     if leg is None or leg.mid is None or leg.mid <= 0:
         return Candidate("Covered call", label, False, note="no two-sided quote")
@@ -152,10 +159,11 @@ def _covered_call(calls: pd.DataFrame, strikes: list[float], spot: float, dte: i
 
 
 def _vertical(chain: pd.DataFrame, k_long: float, k_short: float, is_call: bool,
-              credit: bool, name: str, spot: float, dte: int) -> Candidate:
+              credit: bool, name: str, spot: float, dte: int,
+              st: SwingSettings = _D) -> Candidate:
     typ = "call" if is_call else "put"
     label = f"Buy {k_long:g} {typ} / sell {k_short:g} {typ}"
-    lg, sh = _leg(chain, k_long), _leg(chain, k_short)
+    lg, sh = _leg(chain, k_long, st), _leg(chain, k_short, st)
     if not lg or not sh or lg.mid is None or sh.mid is None:
         return Candidate(name, label, False, note="no two-sided quote on a leg")
     width = abs(k_short - k_long)
@@ -184,7 +192,9 @@ def _vertical(chain: pd.DataFrame, k_long: float, k_short: float, is_call: bool,
 def build_trade_plan(calls: pd.DataFrame, puts: pd.DataFrame, spot: float,
                      expiration: str, dte: int, exp_move: float | None,
                      today: dt.date, earnings: dt.date | None = None,
-                     ex_dividend: dt.date | None = None) -> TradePlan:
+                     ex_dividend: dt.date | None = None,
+                     settings: SwingSettings | None = None) -> TradePlan:
+    st = settings or _D
     plan = TradePlan(expiration, dte, spot, exp_move)
     calls, puts = _clean(calls), _clean(puts)
     exp_date = dt.datetime.strptime(expiration, "%Y-%m-%d").date()
@@ -206,29 +216,29 @@ def build_trade_plan(calls: pd.DataFrame, puts: pd.DataFrame, spot: float,
     cs = sorted(calls["strike"].unique().tolist())
     ps = sorted(puts["strike"].unique().tolist())
     k_atm_c, k_atm_p = atm_strike(calls, spot), atm_strike(puts, spot)
-    w = CREDIT_WIDTH_PCT * spot
+    w = st.credit_width_pct / 100.0 * spot
 
-    plan.candidates.append(_long_option(calls, k_atm_c, spot, dte, exp_move, True))
-    plan.candidates.append(_long_option(puts, k_atm_p, spot, dte, exp_move, False))
-    plan.candidates.append(_covered_call(calls, cs, spot, dte, exp_move))
+    plan.candidates.append(_long_option(calls, k_atm_c, spot, dte, exp_move, True, st))
+    plan.candidates.append(_long_option(puts, k_atm_p, spot, dte, exp_move, False, st))
+    plan.candidates.append(_covered_call(calls, cs, spot, dte, exp_move, st))
 
     k_up = _nearest([k for k in cs if k > k_atm_c], spot + exp_move)
     if k_up:
-        plan.candidates.append(_vertical(calls, k_atm_c, k_up, True, False, "Bull call debit spread", spot, dte))
+        plan.candidates.append(_vertical(calls, k_atm_c, k_up, True, False, "Bull call debit spread", spot, dte, st))
     k_dn = _nearest([k for k in ps if k < k_atm_p], spot - exp_move)
     if k_dn:
-        plan.candidates.append(_vertical(puts, k_atm_p, k_dn, False, False, "Bear put debit spread", spot, dte))
+        plan.candidates.append(_vertical(puts, k_atm_p, k_dn, False, False, "Bear put debit spread", spot, dte, st))
 
     ks = _strike_at_or_below(ps, spot - exp_move)
     if ks:
         kl = _nearest([k for k in ps if k < ks], ks - w)
         if kl:
-            plan.candidates.append(_vertical(puts, kl, ks, False, True, "Bull put credit spread", spot, dte))
+            plan.candidates.append(_vertical(puts, kl, ks, False, True, "Bull put credit spread", spot, dte, st))
     ks = _strike_at_or_above(cs, spot + exp_move)
     if ks:
         kl = _nearest([k for k in cs if k > ks], ks + w)
         if kl:
-            plan.candidates.append(_vertical(calls, kl, ks, True, True, "Bear call credit spread", spot, dte))
+            plan.candidates.append(_vertical(calls, kl, ks, True, True, "Bear call credit spread", spot, dte, st))
     return plan
 
 

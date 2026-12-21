@@ -67,6 +67,8 @@ presets   = PresetsStore()
 ui_state  = UIStateStore()
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+from .swing_routes import bp as _swing_bp  # Swing Toolkit tab (fork-only)
+app.register_blueprint(_swing_bp)
 CORS(app)
 
 

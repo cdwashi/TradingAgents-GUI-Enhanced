@@ -131,9 +131,11 @@ def _event_dates(ticker) -> tuple:
 
 
 def _trade_plan_block(ticker, symbol, expirations, spot, now, chains, metrics_by_exp) -> str:
-    """Swing trade plan for the expiry nearest 45 DTE. Never raises."""
+    """Swing trade plan for the expiry nearest the target DTE in settings. Never raises."""
     try:
-        picked = pick_plan_expiration(expirations, now.date())
+        from .swing_settings import load as load_settings
+        st = load_settings()
+        picked = pick_plan_expiration(expirations, now.date(), st)
         if not picked:
             return ""
         exp, dte = picked
@@ -144,7 +146,7 @@ def _trade_plan_block(ticker, symbol, expirations, spot, now, chains, metrics_by
         dte = metrics.days_to_exp  # same DTE convention as the metrics tables
         plan = build_trade_plan(chain.calls, chain.puts, spot, exp, dte,
                                 metrics.exp_move.get("expected_move_abs"),
-                                now.date(), earn, exdiv)
+                                now.date(), earn, exdiv, settings=st)
         return format_trade_plan_markdown(plan, symbol)
     except Exception as e:  # noqa: BLE001
         logger.warning("trade plan failed for %s: %s", symbol, e)
