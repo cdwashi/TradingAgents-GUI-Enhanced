@@ -80,12 +80,12 @@ def test_snapshot_uptrend_reads():
                        "Low": close - 1, "Close": close, "Volume": vol})
     s = sm.compute_swing_snapshot(df, "test")
     assert s.symbol == "TEST" and s.as_of == df.Date.iloc[-1].strftime("%Y-%m-%d")
-    assert s.kama_direction == "rising" and s.regime == "trending"
-    assert s.price_vs_kama_pct > 0 and s.rsi == 100.0
+    assert s.ma_direction == "rising" and s.regime == "trending"
+    assert s.price_vs_ma_pct > 0 and s.rsi == 100.0
     assert s.vol_ratio == pytest.approx(3_000_000 / (49 * 1e6 + 3e6) * 50)
     assert s.obv_trend == "rising" and s.obv_signal.startswith("confirming")
     md = sm.format_swing_markdown(s)
-    assert "KAMA 10/2/30" in md and "Last 10 bars" in md
+    assert "AdaptiveEMA 20/7" in md and "Last 10 bars" in md
 
 
 def test_snapshot_bearish_divergence():
@@ -226,11 +226,11 @@ def test_opex_and_cross_wording():
     assert sm.opex_note(pd.Timestamp("2026-12-11")) is None   # second Friday
     assert sm.opex_note(pd.Timestamp("2026-12-17")) is None   # Thursday
     n = 120
-    close = np.r_[np.linspace(120, 100, n - 1), [125.0]]      # downtrend, then jump above KAMA
+    close = np.r_[np.linspace(120, 100, n - 1), [125.0]]      # downtrend, then jump above AEMA
     df = pd.DataFrame({"Date": pd.bdate_range("2026-06-01", periods=n), "High": close + 1,
                        "Low": close - 1, "Close": close, "Volume": np.full(n, 1e6)})
     s = sm.compute_swing_snapshot(df, "X")
-    assert s.bars_since_kama_cross == 0
+    assert s.bars_since_ma_cross == 0
     assert "crossed above on the last bar" in sm.format_swing_markdown(s)
 
 
@@ -269,5 +269,16 @@ def test_thinkorswim_parity_aapl_2026_12_18():
     tos_vol_osc_thousands = 1811.182                     # thinkorswim VolumeOsc 14/28 points
     assert abs(s.vol_osc / 1000 - tos_vol_osc_thousands) / tos_vol_osc_thousands < 0.001
     assert "VolumeOsc 14/28" in format_swing_markdown(s)
-    # KAMA: thinkorswim's adaptive MA read 337.36; ours is 336.19. Study
-    # settings still being confirmed with the user, so no KAMA assert yet.
+    assert round(s.ma, 2) == 337.36                     # thinkorswim AdaptiveEMA(close, 20, 7)
+
+
+def test_adaptive_ema_hand_checked():
+    import pandas as pd
+    from tradingagents.dataflows import swing_metrics as sm
+    c = pd.Series([10.0, 11.0, 12.0])
+    h = pd.Series([10.5, 11.5, 12.5]); lo = pd.Series([9.5, 10.5, 11.5])
+    a = sm.adaptive_ema(c, h, lo, length=3, hl_len=2)
+    # bar0 = 10; bar1: HH 11.5, LL 9.5, |(11-9.5)-(11.5-11)|/2 = 0.5 -> rate 0.5*1.5 = 0.75
+    assert a.iloc[1] == 10.0 + 0.75 * 1.0
+    # bar2: HH 12.5, LL 10.5, |1.5-0.5|/2 = 0.5 -> rate 0.75
+    assert a.iloc[2] == a.iloc[1] + 0.75 * (12.0 - a.iloc[1])
