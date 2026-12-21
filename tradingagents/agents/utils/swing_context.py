@@ -13,10 +13,10 @@ logger = logging.getLogger(__name__)
 
 SWING_PROMPT = """
 
-The user is a SWING TRADER (stocks and options, daily candles, positions held for weeks) who works in thinkorswim. Their core toolkit is KAMA 10/2/30, the efficiency ratio, OBV, volume vs its 50-day average, and RSI 14. The block below was computed in code with thinkorswim's default settings. Treat its numbers as authoritative: quote them exactly and never recompute them. Lead your report with this toolkit:
+The user is a SWING TRADER (stocks and options, daily candles, positions held for weeks) who works in thinkorswim. Their core toolkit is KAMA 10/2/30, the efficiency ratio, OBV, the volume oscillator (VolumeOsc 14/28), volume vs its 50-day average, and RSI 14. The block below was computed in code to match their thinkorswim studies. Treat its numbers as authoritative: quote them exactly and never recompute them. Lead your report with this toolkit:
 - Trend: KAMA direction and slope, any turn, price vs KAMA and when it last crossed. Use the efficiency ratio to judge whether the KAMA signal is trustworthy (trending) or noise (choppy).
 - Momentum: RSI level and regime (above/below 50), and any divergence from price.
-- Volume: whether volume and OBV confirm the move, using the OBV read given.
+- Volume: whether volume, the volume oscillator and OBV confirm the move, using the OBV read given.
 - A swing-trade read: what a long or short setup needs from here, a KAMA-based stop level, and how far it is in ATR.
 Only then add other indicators from the list above where they add something new (choose up to 4 more).
 

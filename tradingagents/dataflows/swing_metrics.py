@@ -15,6 +15,10 @@ so values line up with the user's charts:
   We use all available history (about 5 years).
 * ``RSI``: length 14, Wilder's smoothing.
 * ``VolumeAvg``: 50-bar simple average of volume, current bar included.
+* ``VolumeOsc`` (fastLength=14, slowLength=28, diffType=points): 14-bar SMA
+  of volume minus 28-bar SMA. thinkorswim shows it in thousands of shares
+  (AAPL 2026-12-18: 1,811.182 in thinkorswim vs 1,810.875 here; the small gap
+  is the data vendor's volume).
 * ``OnBalanceVolume``: standard cumulative OBV. Its absolute level depends on
   the first bar loaded, so only its *trend* is reported, never its value.
 """
@@ -29,6 +33,7 @@ import pandas as pd
 KAMA_ER_LEN, KAMA_FAST, KAMA_SLOW = 10, 2, 30
 RSI_LEN = 14
 VOL_AVG_LEN = 50
+VOL_OSC_FAST, VOL_OSC_SLOW = 14, 28
 ATR_LEN = 14
 SLOPE_BARS = 5        # KAMA slope measured over this many bars
 OBV_LOOKBACK = 20     # 20-day highs/lows for OBV and price confirmation
@@ -145,6 +150,8 @@ class SwingSnapshot:
     volume: float
     vol_avg50: float
     vol_ratio: float
+    vol_osc: float                # VolumeOsc 14/28 points, in shares
+    vol_osc_pct: float            # same, as % of the 28-bar average
     up_day: bool
     obv_trend: str                # rising / falling / flat over OBV_LOOKBACK
     obv_at_20d_high: bool
@@ -153,6 +160,7 @@ class SwingSnapshot:
     price_at_20d_low: bool
     obv_signal: str
     atr: float
+    opex: str | None
     recent: pd.DataFrame = field(repr=False, default=None)
 
 
@@ -180,6 +188,17 @@ def _rsi_regime(v: float) -> str:
     return "bullish (>50)" if v > 50 else "bearish (<50)" if v < 50 else "neutral (50)"
 
 
+def opex_note(day: pd.Timestamp) -> str | None:
+    """Monthly options expiration is the third Friday; Mar/Jun/Sep/Dec ones are
+    quarterly 'quad witching'. Volume on those days is inflated mechanically."""
+    day = pd.Timestamp(day)
+    if day.weekday() != 4 or not 15 <= day.day <= 21:
+        return None
+    if day.month in (3, 6, 9, 12):
+        return "quarterly options expiration (quad witching)"
+    return "monthly options expiration"
+
+
 def compute_swing_snapshot(df: pd.DataFrame, symbol: str) -> SwingSnapshot:
     """``df`` needs Date, High, Low, Close, Volume columns in date order, already
     cut off at the analysis date. Needs at least ~60 bars."""
@@ -193,6 +212,8 @@ def compute_swing_snapshot(df: pd.DataFrame, symbol: str) -> SwingSnapshot:
     r = rsi(close)
     o = obv(close, vol)
     va = vol.rolling(VOL_AVG_LEN).mean()
+    vslow = vol.rolling(VOL_OSC_SLOW).mean()
+    vosc = vol.rolling(VOL_OSC_FAST).mean() - vslow
     a = atr(df["High"].astype(float), df["Low"].astype(float), close)
 
     i = len(df) - 1
@@ -258,10 +279,13 @@ def compute_swing_snapshot(df: pd.DataFrame, symbol: str) -> SwingSnapshot:
         rsi=float(r.iloc[i]), rsi_regime=_rsi_regime(float(r.iloc[i])),
         volume=float(vol.iloc[i]), vol_avg50=float(va.iloc[i]),
         vol_ratio=float(vol.iloc[i] / va.iloc[i]) if va.iloc[i] else float("nan"),
+        vol_osc=float(vosc.iloc[i]),
+        vol_osc_pct=float(vosc.iloc[i] / vslow.iloc[i] * 100.0) if vslow.iloc[i] else float("nan"),
         up_day=bool(close.iloc[i] >= close.iloc[i - 1]),
         obv_trend=obv_trend, obv_at_20d_high=bool(obv_hi), obv_at_20d_low=bool(obv_lo),
         price_at_20d_high=bool(px_hi), price_at_20d_low=bool(px_lo),
-        obv_signal=obv_signal, atr=float(a.iloc[i]), recent=recent,
+        obv_signal=obv_signal, atr=float(a.iloc[i]),
+        opex=opex_note(pd.to_datetime(df["Date"].iloc[i])), recent=recent,
     )
 
 
@@ -269,8 +293,15 @@ def format_swing_markdown(s: SwingSnapshot) -> str:
     """Markdown block. Prepended verbatim to the market report and given to the
     LLM as authoritative data."""
     side = "above" if s.price_vs_kama_pct >= 0 else "below"
-    cross = (f"{s.bars_since_kama_cross} bars ago" if s.bars_since_kama_cross is not None
-             else "not in loaded history")
+    if s.bars_since_kama_cross is None:
+        cross = "no cross in loaded history"
+    elif s.bars_since_kama_cross == 0:
+        cross = f"**crossed {side} on the last bar**"
+    else:
+        n = s.bars_since_kama_cross
+        cross = f"crossed {side} {n} bar{'' if n == 1 else 's'} ago"
+    vol_note = (f" ⚠️ {s.opex}: volume inflated mechanically, not a reliable "
+                "accumulation/distribution signal" if s.opex else "")
     turn = f", **{s.kama_turn}**" if s.kama_turn else ""
     vol_day = "up day" if s.up_day else "down day"
     lines = [
@@ -279,10 +310,13 @@ def format_swing_markdown(s: SwingSnapshot) -> str:
         "| Indicator (thinkorswim defaults) | Value | Read |",
         "|---|---|---|",
         f"| KAMA 10/2/30 | {s.kama:,.2f} | {s.kama_direction} ({s.kama_slope_pct:+.2f}% over {SLOPE_BARS} bars){turn} |",
-        f"| Price vs KAMA | {s.close:,.2f} ({s.price_vs_kama_pct:+.2f}%) | {side} KAMA; last cross {cross} |",
+        f"| Price vs KAMA | {s.close:,.2f} ({s.price_vs_kama_pct:+.2f}%) | {side} KAMA; {cross} |",
         f"| Efficiency ratio (10) | {s.er:.2f} | {s.regime} (trending >= {ER_TRENDING}, choppy < {ER_CHOPPY}) |",
         f"| RSI 14 (Wilder) | {s.rsi:.1f} | {s.rsi_regime} |",
-        f"| Volume vs 50-day avg | {s.vol_ratio:.2f}x | {s.volume:,.0f} vs avg {s.vol_avg50:,.0f}, {vol_day} |",
+        f"| Volume vs 50-day avg | {s.vol_ratio:.2f}x | {s.volume:,.0f} vs avg {s.vol_avg50:,.0f}, {vol_day}{vol_note} |",
+        f"| VolumeOsc {VOL_OSC_FAST}/{VOL_OSC_SLOW} (points, thousands) | {s.vol_osc / 1000:,.3f} | "
+        f"{s.vol_osc_pct:+.1f}% of the {VOL_OSC_SLOW}-day avg: short-term volume "
+        f"{'expanding' if s.vol_osc > 0 else 'contracting'} |",
         f"| OBV, {OBV_LOOKBACK}-day | {s.obv_trend} | {s.obv_signal} |",
         f"| ATR 14 | {s.atr:,.2f} | KAMA is {abs(s.close - s.kama) / s.atr if s.atr else float('nan'):.1f} ATR from price |",
         "",

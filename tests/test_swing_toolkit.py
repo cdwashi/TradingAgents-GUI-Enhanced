@@ -218,3 +218,56 @@ def test_swing_table_prepended_and_failure_safe(monkeypatch):
     assert sc.with_swing_table("report", "T", "2026-12-18") == "report"
     assert "unavailable" in sc.swing_prompt_section("T", "2026-12-18")
     sc.swing_toolkit_block.cache_clear()
+
+
+def test_opex_and_cross_wording():
+    assert sm.opex_note(pd.Timestamp("2026-12-18")) == "quarterly options expiration (quad witching)"
+    assert sm.opex_note(pd.Timestamp("2027-01-15")) == "monthly options expiration"
+    assert sm.opex_note(pd.Timestamp("2026-12-11")) is None   # second Friday
+    assert sm.opex_note(pd.Timestamp("2026-12-17")) is None   # Thursday
+    n = 120
+    close = np.r_[np.linspace(120, 100, n - 1), [125.0]]      # downtrend, then jump above KAMA
+    df = pd.DataFrame({"Date": pd.bdate_range("2026-06-01", periods=n), "High": close + 1,
+                       "Low": close - 1, "Close": close, "Volume": np.full(n, 1e6)})
+    s = sm.compute_swing_snapshot(df, "X")
+    assert s.bars_since_kama_cross == 0
+    assert "crossed above on the last bar" in sm.format_swing_markdown(s)
+
+
+# ---------------------------------------------------------------------------
+# Parity with the user's thinkorswim readings (AAPL daily, 2026-12-18 close)
+# ---------------------------------------------------------------------------
+
+import os as _os
+
+_AAPL = _os.path.join(_os.path.dirname(__file__), "data", "aapl_daily_2026-12-18.csv")
+
+
+def test_volume_osc_hand_checked():
+    import pandas as pd
+    from tradingagents.dataflows.swing_metrics import compute_swing_snapshot
+    n = 80
+    vol = [1000.0] * (n - 14) + [2000.0] * 14   # last 14 bars doubled
+    df = pd.DataFrame({
+        "Date": pd.bdate_range("2026-01-01", periods=n),
+        "High": [101.0] * n, "Low": [99.0] * n,
+        "Close": [100.0 + 0.1 * i for i in range(n)], "Volume": vol,
+    })
+    s = compute_swing_snapshot(df, "TEST")
+    # fast avg 2000, slow avg (14*1000 + 14*2000)/28 = 1500
+    assert s.vol_osc == 500.0
+    assert round(s.vol_osc_pct, 4) == round(500 / 1500 * 100, 4)
+
+
+def test_thinkorswim_parity_aapl_2026_12_18():
+    import pandas as pd
+    from tradingagents.dataflows.swing_metrics import compute_swing_snapshot, format_swing_markdown
+    df = pd.read_csv(_AAPL, parse_dates=["Date"])
+    s = compute_swing_snapshot(df, "AAPL")
+    assert s.as_of == "2026-12-18"
+    assert round(s.rsi, 1) == 45.4                       # thinkorswim RSI 14: 45.4
+    tos_vol_osc_thousands = 1811.182                     # thinkorswim VolumeOsc 14/28 points
+    assert abs(s.vol_osc / 1000 - tos_vol_osc_thousands) / tos_vol_osc_thousands < 0.001
+    assert "VolumeOsc 14/28" in format_swing_markdown(s)
+    # KAMA: thinkorswim's adaptive MA read 337.36; ours is 336.19. Study
+    # settings still being confirmed with the user, so no KAMA assert yet.
