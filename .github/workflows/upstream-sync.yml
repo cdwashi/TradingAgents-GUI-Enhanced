@@ -1,0 +1,37 @@
+# Weekly mirror of TheLocalLab's updates into this fork (read-only upstream).
+# Opens or updates ONE pull request in THIS repo; never touches TheLocalLab.
+# Run it any time from the Actions tab ("Run workflow").
+name: Mirror TheLocalLab updates
+
+on:
+  schedule:
+    - cron: "17 13 * * 1"   # Mondays 13:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write        # push the bot-owned sync/upstream branch
+  pull-requests: write   # open/update the PR in this repo
+  issues: write          # conflict and Tauric heads-up issues in this repo
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Only in the user's fork, never in a copy of it.
+    if: github.repository == 'cdwashi/TradingAgents-GUI-Enhanced'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch, merge, test, open PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/upstream_sync.sh
