@@ -74,12 +74,14 @@ CHANGED=$(git diff --name-only "origin/$BASE...$UP")
 TOUCHES_FORK=$(echo "$CHANGED" | grep -E "$FORK_FILES_RE" || true)
 
 log "Merging into $BRANCH"
+START_REF=$(git symbolic-ref --quiet --short HEAD || git rev-parse HEAD)
 git checkout --quiet -B "$BRANCH" "origin/$BASE"
-git config user.name  "github-actions[bot]"
-git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-if ! git merge --no-ff --no-edit -m "Mirror TheLocalLab main ($UP_SHA)" "$UP" >/tmp/merge.log 2>&1; then
+# Bot identity for this one merge only; the clone's git config is untouched.
+BOT=(-c "user.name=github-actions[bot]" -c "user.email=41898282+github-actions[bot]@users.noreply.github.com")
+if ! git "${BOT[@]}" merge --no-ff --no-edit -m "Mirror TheLocalLab main ($UP_SHA)" "$UP" >/tmp/merge.log 2>&1; then
   CONFLICTS=$(git diff --name-only --diff-filter=U)
   git merge --abort
+  git checkout --quiet "$START_REF"
   echo "Merge conflict in:"; echo "$CONFLICTS"
   if [[ "$DRY_RUN" == 0 ]]; then
     title="Upstream sync needs a hand: conflict with TheLocalLab $UP_SHA"
@@ -124,7 +126,7 @@ if [[ "$DRY_RUN" == 1 ]]; then
   log "Dry run: nothing pushed"
   echo "New upstream commits:"; echo "$COMMITS"
   echo "Upstream changes to files this fork customises:"; echo "${TOUCHES_FORK:-(none)}"
-  git checkout --quiet -
+  git checkout --quiet "$START_REF"
   exit 0
 fi
 
