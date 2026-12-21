@@ -132,7 +132,7 @@ fi
 
 git push --quiet --force origin "$BRANCH"   # bot-owned branch, rebuilt each run
 
-icon=$([[ "$TEST_STATUS" == passed ]] && echo "✅" || echo "❌")
+case "$TEST_STATUS" in passed) icon="✅";; skipped) icon="⚠️";; *) icon="❌";; esac
 BODY=$(cat <<EOF
 Weekly mirror of TheLocalLab main (\`$UP_SHA\`), merged with this fork's main. $NEW new upstream commit(s).
 
