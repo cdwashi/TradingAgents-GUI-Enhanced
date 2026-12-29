@@ -82,14 +82,24 @@ class _SchwabChains:
     def __init__(self, symbol: str):
         self.symbol, self._spot = symbol, None
 
+    # Anything unusable raises SchwabError, so the whole snapshot is redone
+    # from Yahoo instead of reporting "no options" from a format surprise.
     def expirations(self) -> list[str]:
-        return schwab_client.expirations(self.symbol)
+        exps = schwab_client.expirations(self.symbol)
+        if not exps:
+            raise schwab_client.SymbolError(f"Schwab listed no expirations for {self.symbol}")
+        return exps
 
     def spot(self) -> float | None:
-        return schwab_client.last_price(self.symbol) or self._spot
+        spot = schwab_client.last_price(self.symbol) or self._spot
+        if not spot:
+            raise schwab_client.SymbolError(f"Schwab gave no price for {self.symbol}")
+        return spot
 
     def chain(self, exp: str):
         calls, puts, under = schwab_client.option_chain(self.symbol, exp)
+        if calls.empty and puts.empty:
+            raise schwab_client.SymbolError(f"Schwab chain for {self.symbol} {exp} was empty")
         self._spot = self._spot or under
         return SimpleNamespace(calls=calls, puts=puts)
 
@@ -155,7 +165,7 @@ def _options_snapshot(src, symbol: str, expiration: str) -> str:
         metrics_by_exp[exp] = metrics
         blocks.append(format_metrics_markdown(metrics, symbol))
 
-    _append_iv_history(symbol, now, spot, metrics_by_exp.values(), src.label)
+    _append_iv_history(symbol, now, spot, _live_only(metrics_by_exp, chains, spot), src.label)
     if not expiration:
         events = _events(symbol, now)
         plan_md, plan_metrics = _trade_plan_block(src, symbol, expirations, spot, now,
@@ -171,6 +181,25 @@ def _options_snapshot(src, symbol: str, expiration: str) -> str:
         f"analysis trade date differs). Spot: {spot:,.2f}. Data: {src.label}.\n"
     )
     return header + "\n".join(blocks)
+
+
+def _atm_has_bids(chain, spot: float) -> bool:
+    """True when the ATM call and put both have a bid. Closed-market quotes
+    without bids give junk IV, which must not go into the IV history."""
+    try:
+        for side in (chain.calls, chain.puts):
+            df = side.dropna(subset=["strike"])
+            row = df.loc[(df["strike"] - spot).abs().idxmin()]
+            if not (float(row.get("bid") or 0) > 0 and float(row.get("ask") or 0) > 0):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _live_only(metrics_by_exp: dict, chains: dict, spot: float) -> list:
+    return [m for exp, m in metrics_by_exp.items()
+            if exp in chains and _atm_has_bids(chains[exp], spot)]
 
 
 def _events(symbol: str, now) -> dict:
@@ -315,7 +344,8 @@ def record_iv(symbol: str) -> dict:
             if not spot or not metrics:
                 raise ValueError("no usable chain")
             ms = [compute_chain_metrics(ch.calls, ch.puts, spot, exp, dte) for exp, dte, ch in metrics]
-            _append_iv_history(symbol, now, spot, ms, src.label)
+            live = _live_only({m.expiration: m for m in ms}, {exp: ch for exp, _, ch in metrics}, spot)
+            _append_iv_history(symbol, now, spot, live, src.label)
             from .swing_settings import load as load_settings
             st = load_settings()
             vc = vol_context.build([(m.days_to_exp, (m.atm or {}).get("mean_iv")) for m in ms],

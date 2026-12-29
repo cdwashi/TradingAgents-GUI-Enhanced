@@ -357,3 +357,37 @@ def test_settings_new_fields_and_choice_validation(home):
     assert not errs and s.data_source == "yahoo" and s.adx_length == 10
     assert ss.validate({"data_source": "bloomberg"})[1]
     assert ss.validate({"rs_short": 80, "rs_long": 63})[1]
+
+
+def test_bad_symbol_does_not_start_cooldown(home, creds, monkeypatch):
+    _token(home)
+    monkeypatch.setattr(sc.requests, "get", lambda *a, **k: _Resp(400, {}))
+    with pytest.raises(sc.SymbolError):
+        sc.price_history_daily("$VIX", dt.date(2026, 12, 1), dt.date(2026, 12, 18))
+    assert sc.available() and sc.status()["last_error"] == ""
+
+
+def test_schwab_format_surprise_falls_back_to_yahoo(home, creds, monkeypatch):
+    from tradingagents.dataflows import options_yfinance as oy
+    _token(home)
+    monkeypatch.setattr(sc, "expirations", lambda s: [])          # e.g. renamed field
+    called = []
+    monkeypatch.setattr(oy, "_options_snapshot",
+                        lambda src, s, e: (called.append(src.label), src.expirations(), "ok")[-1])
+    monkeypatch.setattr(oy, "_YahooChains", type("Y", (), {
+        "label": "Yahoo Finance", "__init__": lambda self, s: None,
+        "expirations": lambda self: ["2027-01-15"]}))
+    assert oy.get_yfinance_options_chain("AAPL") == "ok"
+    assert called == ["Schwab", "Yahoo Finance"]
+
+
+def test_iv_history_skips_closed_market_quotes():
+    from types import SimpleNamespace
+    from tradingagents.dataflows import options_yfinance as oy
+    live = pd.DataFrame({"strike": [95.0, 100.0], "bid": [5.0, 2.0], "ask": [5.2, 2.2]})
+    dead = live.assign(bid=[0.0, 0.0])
+    ch_live = SimpleNamespace(calls=live, puts=live)
+    ch_dead = SimpleNamespace(calls=live, puts=dead)
+    assert oy._atm_has_bids(ch_live, 100.0) and not oy._atm_has_bids(ch_dead, 100.0)
+    m = {"a": "MA", "b": "MB"}
+    assert oy._live_only(m, {"a": ch_live, "b": ch_dead}, 100.0) == ["MA"]

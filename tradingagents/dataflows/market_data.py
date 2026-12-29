@@ -38,13 +38,37 @@ def active_source() -> str:
     return SCHWAB if use_schwab() else YAHOO
 
 
-def _schwab_daily(symbol: str, curr_date: str) -> pd.DataFrame:
+def _schwab_cache_path(symbol: str) -> tuple[str, dt.date, dt.date]:
     safe = safe_ticker_component(symbol.replace("$", "IDX_"))
     cache_dir = get_config()["data_cache_dir"]
     os.makedirs(cache_dir, exist_ok=True)
     today = dt.date.today()
     start = today - dt.timedelta(days=365 * HISTORY_YEARS + 2)
-    path = os.path.join(cache_dir, f"{safe}-Schwab-daily-{start}-{today}.csv")
+    return os.path.join(cache_dir, f"{safe}-Schwab-daily-{start}-{today}.csv"), start, today
+
+
+def _yahoo_cache_path(symbol: str) -> str:
+    from .swing_yfinance import HISTORY_YEARS as YH
+    safe = safe_ticker_component(symbol)
+    today = pd.Timestamp.today().normalize()
+    start = (today - pd.DateOffset(years=YH)).strftime("%Y-%m-%d")
+    return os.path.join(get_config()["data_cache_dir"], f"{safe}-YFin-splitonly-{start}-{today:%Y-%m-%d}.csv")
+
+
+def drop_today_cache(symbol: str) -> None:
+    """Forget today's cached bars (both vendors), so the next fetch gets the
+    final close instead of a bar cached during the session."""
+    symbol = str(symbol).strip().upper()
+    for make in (lambda: _schwab_cache_path(symbol)[0],
+                 lambda: _yahoo_cache_path(_YAHOO_INDEX.get(symbol, symbol))):
+        try:
+            os.remove(make())
+        except (OSError, ValueError):
+            pass
+
+
+def _schwab_daily(symbol: str, curr_date: str) -> pd.DataFrame:
+    path, start, today = _schwab_cache_path(symbol)
     if os.path.exists(path):
         df = pd.read_csv(path, parse_dates=["Date"])
     else:

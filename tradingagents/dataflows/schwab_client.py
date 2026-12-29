@@ -57,6 +57,10 @@ class SchwabError(RuntimeError):
     pass
 
 
+class SymbolError(SchwabError):
+    """Schwab rejected one symbol (HTTP 400/404). No global cooldown."""
+
+
 # ---------------------------------------------------------------------------
 # Credentials and token storage
 # ---------------------------------------------------------------------------
@@ -240,11 +244,17 @@ def _get(path: str, params: dict) -> dict:
                 continue
             if r.status_code == 429:
                 raise SchwabError("Schwab rate limit reached")
+            if r.status_code in (400, 404):
+                # A bad or unsupported symbol: fall back for this call only,
+                # without switching every other call to Yahoo.
+                raise SymbolError(f"Schwab {path} returned HTTP {r.status_code} for {params.get('symbol') or params.get('symbols')}")
             if r.status_code != 200:
                 raise SchwabError(f"Schwab {path} returned HTTP {r.status_code}")
             _state["last_ok"] = time.time()
             return r.json()
         raise SchwabError("Schwab rejected the access token")
+    except SymbolError:
+        raise
     except SchwabError as e:
         _fail(str(e))
         raise

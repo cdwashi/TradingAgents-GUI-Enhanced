@@ -162,6 +162,9 @@ def run_scan(tickers: list[str] | None = None) -> dict:
         tickers = tickers if tickers is not None else load()["tickers"]
         today = dt.datetime.now(ET).strftime("%Y-%m-%d")
         _progress.update(running=True, done=0, total=len(tickers), current="")
+        from .market_data import drop_today_cache
+        for sym in ["SPY", "$VIX", *tickers]:
+            drop_today_cache(sym)          # use the final close, not an intraday bar
         spy = vix = None
         try:
             spy, _ = daily_bars("SPY", today)
