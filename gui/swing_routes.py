@@ -8,14 +8,27 @@ syncs of ``app.py`` stay conflict-free.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import math
+import os
+import threading
 from dataclasses import asdict
 
 from flask import Blueprint, jsonify, request
 
+from tradingagents.dataflows import schwab_client, watchlist
 from tradingagents.dataflows import swing_settings as ss
 
 bp = Blueprint("swing", __name__)
+logger = logging.getLogger(__name__)
+
+
+@bp.record_once
+def _start_background(_state) -> None:
+    """Nightly watchlist scan. Not under tests or when disabled."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("TRADINGAGENTS_NO_SCHEDULER"):
+        return
+    watchlist.start_scheduler()
 
 # How close a thinkorswim reading must be to count as a match. Prices and RSI
 # are compared at thinkorswim's display precision; volume differs a little
@@ -32,9 +45,7 @@ def _payload(s: ss.SwingSettings) -> dict:
         "fields": [
             {"key": k, "group": g, "label": label, "kind": kind, "min": lo, "max": hi,
              "step": step, "help": hlp,
-             **({"choices": [["aema", "AdaptiveEMA (thinkorswim)"],
-                             ["kama", "KAMA / MovAvgAdaptive"],
-                             ["ema", "EMA / ExpAverage"]]} if kind == "choice" else {})}
+             **({"choices": [list(c) for c in ss.CHOICES[k]]} if kind == "choice" else {})}
             for k, g, label, kind, lo, hi, step, hlp in ss.FIELDS
         ],
         "path": str(ss.settings_path()),
@@ -85,9 +96,9 @@ def check_against_chart():
         st = ss.load()
 
     try:
+        from tradingagents.dataflows.market_data import daily_bars
         from tradingagents.dataflows.swing_metrics import compute_swing_snapshot
-        from tradingagents.dataflows.swing_yfinance import load_split_adjusted
-        df = load_split_adjusted(ticker, date)
+        df, source = daily_bars(ticker, date)
         if df.empty:
             return jsonify({"ok": False, "errors": [f"No daily bars for {ticker} up to {date}."]}), 400
         snap = compute_swing_snapshot(df, ticker, st)
@@ -120,7 +131,7 @@ def check_against_chart():
         else:
             r["match"] = abs(diff) <= TOLERANCE[r["key"]]
     return jsonify({"ok": True, "ticker": ticker, "as_of": snap.as_of,
-                    "bars": snap.bars, "rows": rows})
+                    "bars": snap.bars, "rows": rows, "source": source})
 
 
 def _clear_toolkit_cache() -> None:
@@ -130,3 +141,110 @@ def _clear_toolkit_cache() -> None:
         swing_toolkit_block.cache_clear()
     except Exception:  # noqa: BLE001
         pass
+
+
+# ---------------------------------------------------------------------------
+# Schwab connection (market data only)
+# ---------------------------------------------------------------------------
+
+def _env_store():
+    from gui.app import env_store  # created before this blueprint is registered
+    return env_store
+
+
+@bp.route("/api/schwab/status", methods=["GET"])
+def schwab_status():
+    return jsonify({"ok": True, **schwab_client.status()})
+
+
+@bp.route("/api/schwab/credentials", methods=["POST"])
+def schwab_credentials():
+    """Store the app key/secret in the app's .env (masked in the UI). Blank
+    fields keep the current value."""
+    body = request.get_json(silent=True) or {}
+    updates = {}
+    for field, env in (("app_key", schwab_client.KEY_ENV), ("app_secret", schwab_client.SECRET_ENV)):
+        v = str(body.get(field) or "").strip()
+        if v:
+            if len(v) > 200 or any(ch.isspace() for ch in v):
+                return jsonify({"ok": False, "errors": [f"{field.replace('_', ' ')} looks wrong"]}), 400
+            updates[env] = v
+    if not updates:
+        return jsonify({"ok": False, "errors": ["Nothing to save."]}), 400
+    _env_store().update(updates)
+    return jsonify({"ok": True, **schwab_client.status()})
+
+
+@bp.route("/api/schwab/authorize", methods=["GET"])
+def schwab_authorize():
+    try:
+        return jsonify({"ok": True, "url": schwab_client.authorize_url()})
+    except schwab_client.SchwabError as e:
+        return jsonify({"ok": False, "errors": [str(e)]}), 400
+
+
+@bp.route("/api/schwab/connect", methods=["POST"])
+def schwab_connect():
+    body = request.get_json(silent=True) or {}
+    try:
+        st = schwab_client.exchange_redirect(str(body.get("redirect_url") or ""))
+    except schwab_client.SchwabError as e:
+        return jsonify({"ok": False, "errors": [str(e)]}), 400
+    except Exception as e:  # noqa: BLE001
+        return jsonify({"ok": False, "errors": [f"Could not reach Schwab ({type(e).__name__})"]}), 502
+    _clear_toolkit_cache()
+    return jsonify({"ok": True, **st})
+
+
+@bp.route("/api/schwab/disconnect", methods=["POST"])
+def schwab_disconnect():
+    schwab_client.disconnect()
+    _clear_toolkit_cache()
+    return jsonify({"ok": True, **schwab_client.status()})
+
+
+@bp.route("/api/schwab/diagnose", methods=["GET"])
+def schwab_diagnose():
+    """One-off check of the live response shapes (market data only)."""
+    if not schwab_client.status()["connected"]:
+        return jsonify({"ok": False, "errors": ["Not connected to Schwab."]}), 400
+    sym = str(request.args.get("symbol") or "AAPL").strip().upper()[:10]
+    return jsonify({"ok": True, **schwab_client.diagnose(sym)})
+
+
+# ---------------------------------------------------------------------------
+# Watchlist (nightly IV snapshot + scan)
+# ---------------------------------------------------------------------------
+
+@bp.route("/api/watchlist", methods=["GET"])
+def watchlist_get():
+    return jsonify({"ok": True, "config": watchlist.load(), "scan": watchlist.last_scan(),
+                    "progress": watchlist.progress()})
+
+
+@bp.route("/api/watchlist", methods=["POST"])
+def watchlist_save():
+    body = request.get_json(silent=True) or {}
+    try:
+        cfg = watchlist.save(body.get("tickers") or [], bool(body.get("enabled", True)),
+                             str(body.get("run_time_et") or "16:30"))
+    except ValueError as e:
+        return jsonify({"ok": False, "errors": str(e).split("; ")}), 400
+    return jsonify({"ok": True, "config": cfg})
+
+
+@bp.route("/api/watchlist/run", methods=["POST"])
+def watchlist_run():
+    if watchlist.progress()["running"]:
+        return jsonify({"ok": False, "errors": ["A scan is already running."]}), 409
+    if not watchlist.load()["tickers"]:
+        return jsonify({"ok": False, "errors": ["Add some tickers first."]}), 400
+
+    def job():
+        try:
+            watchlist.run_scan()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("watchlist run failed: %s", e)
+
+    threading.Thread(target=job, name="watchlist-run", daemon=True).start()
+    return jsonify({"ok": True, "progress": watchlist.progress()})
